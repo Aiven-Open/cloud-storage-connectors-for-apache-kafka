@@ -986,6 +986,72 @@ final class S3SinkTaskTest {
     }
 
     @Test
+    void closesWriterWhenMaxRecordsPerFileReached() throws IOException {
+        properties.put(FILE_MAX_RECORDS, "2");
+        properties.put(FileNameFragment.FILE_COMPRESSION_TYPE_CONFIG, "none");
+        properties.put(FileNameFragment.FILE_NAME_TEMPLATE_CONFIG, "{{topic}}-{{partition}}-{{start_offset}}");
+        properties.put(OUTPUT_FIELDS, "value");
+        final AtomicInteger openUploads = new AtomicInteger();
+        final S3SinkTask task = new S3SinkTask(properties, uploadCountingS3Client(openUploads, new AtomicInteger()),
+                testClock);
+        task.initialize(mockedSinkTaskContext);
+
+        task.put(List.of(createRecord("topic0", 0, "key0", "value0", 10, 1000),
+                createRecord("topic0", 1, "key1", "value1", 20, 1001),
+                createRecord("topic0", 0, "key2", "value2", 11, 1002)));
+
+        // The full file's upload is completed right away; the other partition's file stays buffered.
+        assertThat(testBucketAccessor.listObjects()).containsExactly("topic0-0-10");
+        assertThat(testBucketAccessor.readAndDecodeLines("topic0-0-10", CompressionType.NONE, 0))
+                .containsExactly(List.of("topic0value0"), List.of("topic0value2"));
+        assertThat(openUploads.get()).isZero();
+        assertThat(FieldSupport.EXTRACTION.fieldValue("s3ObjectWriters", Map.class, task)).isEmpty();
+        verify(mockedSinkTaskContext).requestCommit();
+
+        // The next record for that partition starts a new file; the completed one is left untouched.
+        task.put(List.of(createRecord("topic0", 0, "key3", "value3", 12, 1003)));
+        task.flush(null);
+
+        assertThat(testBucketAccessor.listObjects()).containsExactlyInAnyOrder("topic0-0-10", "topic0-0-12",
+                "topic0-1-20");
+        assertThat(testBucketAccessor.readAndDecodeLines("topic0-0-10", CompressionType.NONE, 0))
+                .containsExactly(List.of("topic0value0"), List.of("topic0value2"));
+        assertThat(testBucketAccessor.readAndDecodeLines("topic0-0-12", CompressionType.NONE, 0))
+                .containsExactly(List.of("topic0value3"));
+        assertThat(testBucketAccessor.readAndDecodeLines("topic0-1-20", CompressionType.NONE, 0))
+                .containsExactly(List.of("topic0value1"));
+        assertThat(openUploads.get()).isZero();
+        assertThat(FieldSupport.EXTRACTION.fieldValue("s3ObjectWriters", Map.class, task)).isEmpty();
+    }
+
+    @Test
+    void maxRecordsPerFileReachedAcrossInterimWrite() throws IOException {
+        properties.put(FILE_MAX_RECORDS, "3");
+        properties.put(FileNameFragment.FILE_COMPRESSION_TYPE_CONFIG, "none");
+        properties.put(FileNameFragment.FILE_NAME_TEMPLATE_CONFIG, "{{topic}}-{{partition}}-{{start_offset}}");
+        properties.put(OUTPUT_FIELDS, "value");
+        final AtomicInteger openUploads = new AtomicInteger();
+        final S3SinkTask task = new S3SinkTask(properties, uploadCountingS3Client(openUploads, new AtomicInteger()),
+                testClock);
+        task.initialize(mockedSinkTaskContext);
+
+        task.put(List.of(createRecord("topic0", 0, "key0", "value0", 10, 1000)));
+        testClock.advance(Duration.ofSeconds(11));
+        // Interim write: records are streamed to the open writer, but the file is not finished yet.
+        task.put(List.of(createRecord("topic0", 0, "key1", "value1", 11, 1001)));
+        assertThat(FieldSupport.EXTRACTION.fieldValue("s3ObjectWriters", Map.class, task))
+                .containsOnlyKeys("topic0-0-10");
+
+        task.put(List.of(createRecord("topic0", 0, "key2", "value2", 12, 1002)));
+
+        assertThat(testBucketAccessor.listObjects()).containsExactly("topic0-0-10");
+        assertThat(testBucketAccessor.readAndDecodeLines("topic0-0-10", CompressionType.NONE, 0))
+                .containsExactly(List.of("topic0value0"), List.of("topic0value1"), List.of("topic0value2"));
+        assertThat(openUploads.get()).isZero();
+        assertThat(FieldSupport.EXTRACTION.fieldValue("s3ObjectWriters", Map.class, task)).isEmpty();
+    }
+
+    @Test
     void shouldRequestCommitWhenMaxBytesPerFileExceeded() {
         properties.put(FILE_MAX_BYTES, "100");
         final S3SinkTask task = new S3SinkTask(properties, s3Client, testClock);

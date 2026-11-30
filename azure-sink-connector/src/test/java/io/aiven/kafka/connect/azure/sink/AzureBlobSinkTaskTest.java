@@ -186,6 +186,61 @@ final class AzureBlobSinkTaskTest {
     }
 
     @Test
+    void closesWriterWhenMaxRecordsPerFileReached() throws IllegalAccessException {
+        properties.put(AzureBlobSinkConfig.FILE_MAX_RECORDS, "2");
+        final UploadRecorder uploads = new UploadRecorder(blobContainerClient);
+        task = new AzureBlobSinkTask(properties, blobServiceClient);
+        FieldUtils.writeField(task, "azureWriteIntervalMs", 10_000L, true);
+        task.initialize(taskContext);
+
+        task.put(List.of(createRecord("topic0", 0, "key0", "value0", 10, 1000),
+                createRecord("topic0", 1, "key1", "value1", 20, 1001),
+                createRecord("topic0", 0, "key2", "value2", 11, 1002)));
+
+        // The full file is committed right away; the other partition's file stays buffered.
+        assertThat(uploads.lastContent("topic0-0-10")).containsExactly("value0", "value2");
+        assertThat(uploads.uploadCount("topic0-1-20")).isZero();
+        assertThat(uploads.open).isZero();
+        assertThat(FieldSupport.EXTRACTION.fieldValue("activeBlobWriters", Map.class, task)).isEmpty();
+        verify(taskContext).requestCommit();
+
+        // The next record for that partition starts a new file; the committed one is not uploaded again.
+        task.put(List.of(createRecord("topic0", 0, "key3", "value3", 12, 1003)));
+        task.flush(null);
+
+        assertThat(uploads.uploadCount("topic0-0-10")).isEqualTo(1);
+        assertThat(uploads.lastContent("topic0-0-12")).containsExactly("value3");
+        assertThat(uploads.lastContent("topic0-1-20")).containsExactly("value1");
+        assertThat(uploads.open).isZero();
+        assertThat(FieldSupport.EXTRACTION.fieldValue("activeBlobWriters", Map.class, task)).isEmpty();
+    }
+
+    @Test
+    void maxRecordsPerFileReachedAcrossInterimWrite() throws IllegalAccessException {
+        properties.put(AzureBlobSinkConfig.FILE_MAX_RECORDS, "3");
+        final UploadRecorder uploads = new UploadRecorder(blobContainerClient);
+        final MutableClock testClock = new MutableClock(Instant.now());
+        task = new AzureBlobSinkTask(properties, blobServiceClient, testClock);
+        FieldUtils.writeField(task, "azureWriteIntervalMs", 10_000L, true);
+        task.initialize(taskContext);
+
+        task.put(List.of(createRecord("topic0", 0, "key0", "value0", 10, 1000)));
+        testClock.advance(Duration.ofSeconds(11));
+        // Interim write: records are streamed to the open writer, but the file is not finished yet.
+        task.put(List.of(createRecord("topic0", 0, "key1", "value1", 11, 1001)));
+        assertThat(uploads.open).isEqualTo(1);
+        assertThat(FieldSupport.EXTRACTION.fieldValue("activeBlobWriters", Map.class, task))
+                .containsOnlyKeys("topic0-0-10");
+
+        task.put(List.of(createRecord("topic0", 0, "key2", "value2", 12, 1002)));
+
+        assertThat(uploads.uploadCount("topic0-0-10")).isEqualTo(1);
+        assertThat(uploads.lastContent("topic0-0-10")).containsExactly("value0", "value1", "value2");
+        assertThat(uploads.open).isZero();
+        assertThat(FieldSupport.EXTRACTION.fieldValue("activeBlobWriters", Map.class, task)).isEmpty();
+    }
+
+    @Test
     void shouldRequestCommitWhenMaxBytesPerFileExceeded() {
         properties.put(AzureBlobSinkConfig.FILE_MAX_BYTES, "100");
         task = new AzureBlobSinkTask(properties, blobServiceClient);
@@ -316,6 +371,10 @@ final class AzureBlobSinkTaskTest {
                     .lines()
                     .map(line -> new String(Base64.getDecoder().decode(line), StandardCharsets.UTF_8))
                     .collect(Collectors.toList());
+        }
+
+        int uploadCount(final String blobName) {
+            return contents.getOrDefault(blobName, List.of()).size();
         }
     }
 
