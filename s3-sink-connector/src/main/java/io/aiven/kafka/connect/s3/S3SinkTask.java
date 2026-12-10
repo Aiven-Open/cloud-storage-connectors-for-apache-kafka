@@ -40,10 +40,9 @@ import org.apache.kafka.connect.sink.SinkTask;
 import io.aiven.kafka.connect.common.config.FilenameTemplateVariable;
 import io.aiven.kafka.connect.common.config.FormatType;
 import io.aiven.kafka.connect.common.config.StableTimeFormatter;
+import io.aiven.kafka.connect.common.grouper.FileRecordGrouper;
 import io.aiven.kafka.connect.common.grouper.RecordGrouper;
 import io.aiven.kafka.connect.common.grouper.RecordGrouperFactory;
-import io.aiven.kafka.connect.common.grouper.TopicPartitionKeyRecordGrouper;
-import io.aiven.kafka.connect.common.grouper.TopicPartitionRecordGrouper;
 import io.aiven.kafka.connect.common.templating.Template;
 import io.aiven.kafka.connect.common.templating.VariableTemplatePart;
 import io.aiven.kafka.connect.s3.config.S3ClientFactory;
@@ -54,12 +53,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.services.s3.S3Client;
 
-@SuppressWarnings("PMD.ExcessiveImports")
+@SuppressWarnings({ "PMD.ExcessiveImports", "PMD.TooManyMethods" })
 public final class S3SinkTask extends SinkTask {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(S3SinkTask.class);
 
     private RecordGrouper recordGrouper;
+    // Same instance as recordGrouper when files stay open across writes; null for one-record-per-file groupers.
+    private FileRecordGrouper fileRecordGrouper;
 
     private S3SinkConfig config;
 
@@ -112,6 +113,9 @@ public final class S3SinkTask extends SinkTask {
         } catch (final Exception e) { // NOPMD AvoidCatchingGenericException
             throw new ConnectException("Unsupported file name template " + config.getFilename(), e);
         }
+        if (recordGrouper instanceof FileRecordGrouper) {
+            this.fileRecordGrouper = (FileRecordGrouper) recordGrouper;
+        }
         this.lastWriteMs = clock.millis();
         this.bufferTracker = new BufferTracker(config);
         if (Objects.nonNull(config.getKafkaRetryBackoffMs())) {
@@ -125,14 +129,7 @@ public final class S3SinkTask extends SinkTask {
         LOGGER.debug("Buffering {} records. Current buffer size: {} bytes", records.size(), currentBufferedBytes);
         boolean shouldRequestCommit = false;
         for (final SinkRecord record : records) {
-            final String recordKey = recordGrouper.put(record);
-            if (!isOneRecordPerFile) {
-                final long recordSize = bufferTracker.addRecord(recordKey, record);
-                currentBufferedBytes += recordSize;
-                if (bufferTracker.isThresholdReached(recordKey)) {
-                    shouldRequestCommit = true;
-                }
-            }
+            shouldRequestCommit |= bufferRecord(record);
         }
 
         if (isOneRecordPerFile) {
@@ -160,6 +157,20 @@ public final class S3SinkTask extends SinkTask {
         }
     }
 
+    // Buffers one record and returns whether a file limit was reached, i.e. an offset commit should be requested.
+    private boolean bufferRecord(final SinkRecord record) {
+        final String recordKey = recordGrouper.put(record);
+        if (!isOneRecordPerFile) {
+            currentBufferedBytes += bufferTracker.addRecord(recordKey, record);
+            if (fileRecordGrouper != null && fileRecordGrouper.isFileFull(recordKey)) {
+                closeCompletedFile(recordKey);
+                return true;
+            }
+            return bufferTracker.isThresholdReached(recordKey);
+        }
+        return false;
+    }
+
     private void writeBufferedRecordsToS3() {
         final Map<String, List<SinkRecord>> recordsToWrite = recordGrouper.records();
         if (recordsToWrite.isEmpty()) {
@@ -171,10 +182,8 @@ public final class S3SinkTask extends SinkTask {
         for (final String recordKey : recordKeys) {
             try {
                 processSingleFileWrite(recordKey, recordsToWrite.get(recordKey));
-                if (recordGrouper instanceof TopicPartitionRecordGrouper) {
-                    ((TopicPartitionRecordGrouper) recordGrouper).clearFileBuffers(recordKey);
-                } else if (recordGrouper instanceof TopicPartitionKeyRecordGrouper) {
-                    ((TopicPartitionKeyRecordGrouper) recordGrouper).clearFileBuffers(recordKey);
+                if (fileRecordGrouper != null) {
+                    fileRecordGrouper.clearFileBuffers(recordKey);
                 }
             } catch (final ConnectException e) {
                 LOGGER.error("Failed to write records for record key {}: {}", recordKey, e.getMessage());
@@ -198,8 +207,7 @@ public final class S3SinkTask extends SinkTask {
             throw firstException;
         }
 
-        if (!(recordGrouper instanceof TopicPartitionRecordGrouper
-                || recordGrouper instanceof TopicPartitionKeyRecordGrouper)) {
+        if (fileRecordGrouper == null) {
             recordGrouper.clear();
         }
     }
@@ -223,6 +231,43 @@ public final class S3SinkTask extends SinkTask {
         } catch (final IOException e) {
             throw new ConnectException("Failed to write records to S3 for " + filename, e);
         }
+    }
+
+    // Called as soon as a file reaches file.max.records: its remaining buffered records are written and the writer
+    // is closed right away instead of lingering in s3ObjectWriters until the next flush(). The writer is removed
+    // and closed even when the write fails, mirroring writeAndCloseSingleFile; the records then stay buffered and
+    // the partial object is replaced when the write is retried.
+    @SuppressWarnings("PMD.CloseResource")
+    private void closeCompletedFile(final String filename) {
+        final List<SinkRecord> records = recordGrouper.records().getOrDefault(filename, List.of());
+        LOGGER.debug("File {} reached file.max.records ({}). Writing {} buffered records and closing it.", filename,
+                config.getMaxRecordsPerFile(), records.size());
+
+        ConnectException writeFailure = null;
+        try {
+            processSingleFileWrite(filename, records);
+        } catch (final ConnectException e) {
+            writeFailure = e;
+        }
+
+        final S3ObjectWriter s3ObjectWriter = s3ObjectWriters.remove(filename);
+        if (s3ObjectWriter != null) {
+            try {
+                s3ObjectWriter.close();
+            } catch (final IOException e) {
+                if (writeFailure == null) {
+                    throw new ConnectException("Failed to close S3 file " + filename, e);
+                }
+                writeFailure.addSuppressed(e);
+            }
+        }
+        if (writeFailure != null) {
+            throw writeFailure;
+        }
+
+        currentBufferedBytes -= records.stream().mapToLong(bufferTracker::estimateRecordSize).sum();
+        fileRecordGrouper.completeFile(filename);
+        bufferTracker.remove(filename);
     }
 
     // Each file is complete after a single write, so the writer is closed immediately instead of being kept in
@@ -368,7 +413,6 @@ public final class S3SinkTask extends SinkTask {
 
     private final static class BufferTracker {
         private final Map<String, Long> fileBufferBytes = new HashMap<>();
-        private final Map<String, Integer> fileRecordCounts = new HashMap<>();
         private final S3SinkConfig config;
 
         BufferTracker(final S3SinkConfig config) {
@@ -379,7 +423,6 @@ public final class S3SinkTask extends SinkTask {
         long addRecord(final String recordKey, final SinkRecord record) {
             final long recordSize = estimateRecordSize(record);
             fileBufferBytes.put(recordKey, fileBufferBytes.getOrDefault(recordKey, 0L) + recordSize);
-            fileRecordCounts.put(recordKey, fileRecordCounts.getOrDefault(recordKey, 0) + 1);
             return recordSize;
         }
 
@@ -391,13 +434,15 @@ public final class S3SinkTask extends SinkTask {
                 }
             }
 
-            return config.getMaxRecordsPerFile() > 0
-                    && fileRecordCounts.getOrDefault(recordKey, 0) >= config.getMaxRecordsPerFile();
+            return false;
+        }
+
+        void remove(final String recordKey) {
+            fileBufferBytes.remove(recordKey);
         }
 
         void clearAll() {
             fileBufferBytes.clear();
-            fileRecordCounts.clear();
         }
 
         // Estimates the size of a SinkRecord in bytes. This is a rough approximation based on the byte

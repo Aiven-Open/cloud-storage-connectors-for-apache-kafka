@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
@@ -196,6 +197,71 @@ final class TopicPartitionKeyRecordGrouperTest {
         assertThat(records).containsExactly(entry("topic0-0-some_key-4", list(T0P0R4, T0P0R5)),
                 entry("topic1-1-some_key-1000", list(T1P1R0, T1P1R3)),
                 entry("topic1-1-null-1001", list(T1P1R1, T1P1R2)));
+    }
+
+    @Test
+    void clearFileBuffersKeepsFileIdentityAndRecordCount() {
+        final Template filenameTemplate = Template.of("{{topic}}-{{partition}}-{{key}}-{{start_offset}}");
+        final TopicPartitionKeyRecordGrouper grouper = new TopicPartitionKeyRecordGrouper(filenameTemplate, 2,
+                DEFAULT_TS_SOURCE);
+
+        assertThat(grouper.put(T0P0R0)).isEqualTo("topic0-0-null-0");
+        assertThat(grouper.isFileFull("topic0-0-null-0")).isFalse();
+
+        grouper.clearFileBuffers("topic0-0-null-0");
+        assertThat(grouper.records()).isEmpty();
+
+        // Still the same file: the record already released counts towards its limit.
+        assertThat(grouper.put(T0P0R2)).isEqualTo("topic0-0-null-0");
+        assertThat(grouper.isFileFull("topic0-0-null-0")).isTrue();
+
+        assertThat(grouper.put(T0P0R3)).isEqualTo("topic0-0-null-3");
+        assertThat(grouper.records()).containsOnly(entry("topic0-0-null-0", list(T0P0R2)),
+                entry("topic0-0-null-3", list(T0P0R3)));
+    }
+
+    @Test
+    void completeFileStartsNewFileForNextRecord() {
+        final Template filenameTemplate = Template.of("{{topic}}-{{partition}}-{{key}}-{{start_offset}}");
+        final TopicPartitionKeyRecordGrouper grouper = new TopicPartitionKeyRecordGrouper(filenameTemplate, null,
+                DEFAULT_TS_SOURCE);
+
+        assertThat(grouper.put(T0P0R0)).isEqualTo("topic0-0-null-0");
+        assertThat(grouper.put(T0P0R1)).isEqualTo("topic0-0-some_key-1");
+
+        grouper.completeFile("topic0-0-null-0");
+        assertThat(grouper.records()).containsOnly(entry("topic0-0-some_key-1", list(T0P0R1)));
+
+        // Only the completed topic/partition/key combination moves to a new file.
+        assertThat(grouper.put(T0P0R2)).isEqualTo("topic0-0-null-2");
+        assertThat(grouper.put(T0P0R3)).isEqualTo("topic0-0-null-2");
+        assertThat(grouper.put(T0P0R4)).isEqualTo("topic0-0-some_key-1");
+        assertThat(grouper.records()).containsOnly(entry("topic0-0-null-2", list(T0P0R2, T0P0R3)),
+                entry("topic0-0-some_key-1", list(T0P0R1, T0P0R4)));
+    }
+
+    @Test
+    void newTimestampBucketStartsNewFileWithLimitedRecords() {
+        final Template filenameTemplate = Template
+                .of("{{topic}}-{{partition}}-{{key}}-{{start_offset}}-{{timestamp:unit=HH}}");
+        final TimestampSource timestampSourceMock = mock(TimestampSource.class);
+        final ZonedDateTime firstHour = ZonedDateTime.of(2025, 1, 1, 8, 0, 0, 0, ZoneOffset.UTC);
+        final TopicPartitionKeyRecordGrouper grouper = new TopicPartitionKeyRecordGrouper(filenameTemplate, 3,
+                timestampSourceMock);
+
+        when(timestampSourceMock.time(any())).thenReturn(firstHour);
+        assertThat(grouper.put(T0P1R0)).isEqualTo("topic0-1-null-10-08");
+
+        // The first record of a new timestamp bucket is the head record of its file.
+        when(timestampSourceMock.time(any())).thenReturn(firstHour.plusHours(1));
+        assertThat(grouper.put(T0P1R1)).isEqualTo("topic0-1-null-11-09");
+
+        // Releasing the buffer of a file does not start a new one.
+        grouper.clearFileBuffers("topic0-1-null-11-09");
+        assertThat(grouper.put(T0P1R2)).isEqualTo("topic0-1-null-11-09");
+        assertThat(grouper.isFileFull("topic0-1-null-11-09")).isFalse();
+        assertThat(grouper.records()).containsOnly(entry("topic0-1-null-10-08", list(T0P1R0)),
+                entry("topic0-1-null-11-09", list(T0P1R2)));
     }
 
     @Test
