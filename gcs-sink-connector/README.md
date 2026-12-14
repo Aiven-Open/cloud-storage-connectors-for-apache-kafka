@@ -195,7 +195,7 @@ There are four types of data format available:
 
      Configuration: ```format.output.type=json```.
 
-- Complex structure, where file is in Apache [Parquet](https://parquet.apache.org/documentation/latest/) file format.
+- Complex structure, where file is in Apache [Parquet](https://parquet.apache.org/docs/) file format.
 
   Configuration: ```format.output.type=parquet```.
 
