@@ -59,7 +59,7 @@ final public class S3SinkConfig extends S3SinkBaseConfig {
     // Default values from AWS SDK, since they are hidden
     public static final int AWS_S3_RETRY_BACKOFF_DELAY_MS_DEFAULT = 100;
     public static final int AWS_S3_RETRY_BACKOFF_MAX_DELAY_MS_DEFAULT = 20_000;
-    static final int DEFAULT_PART_SIZE = 60 * 1024 * 1024; // 60 MiB
+    static final int DEFAULT_PART_SIZE = 5 * 1024 * 1024; // 5 MiB
     // Comment in AWS SDK for max retries:
     // Maximum retry limit. Avoids integer overflow issues.
     //

@@ -506,9 +506,11 @@ public final class S3ConfigFragment extends ConfigFragment {
                     cfg.getPassword(AWS_SECRET_ACCESS_KEY_CONFIG).value());
         } else if (Objects.nonNull(cfg.getPassword(AWS_ACCESS_KEY_ID))
                 && Objects.nonNull(cfg.getPassword(AWS_SECRET_ACCESS_KEY))) {
-            LOGGER.warn("Config options {} and {} are not supported for this Connector", AWS_ACCESS_KEY_ID,
-                    AWS_SECRET_ACCESS_KEY);
+            LOGGER.warn("Config options {} and {} are deprecated for this Connector, please use {} and {} respectively",
+                    AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_ACCESS_KEY_ID_CONFIG, AWS_SECRET_ACCESS_KEY_CONFIG);
 
+            return AwsBasicCredentials.create(cfg.getPassword(AWS_ACCESS_KEY_ID).value(),
+                    cfg.getPassword(AWS_SECRET_ACCESS_KEY).value());
         }
         return null;
     }
