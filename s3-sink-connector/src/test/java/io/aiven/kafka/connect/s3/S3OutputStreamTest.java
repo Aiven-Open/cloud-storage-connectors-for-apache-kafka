@@ -122,6 +122,23 @@ final class S3OutputStreamTest {
     }
 
     @Test
+    void abortDiscardsUploadInsteadOfCompletingIt() throws IOException {
+        when(mockedAmazonS3.createMultipartUpload(any(CreateMultipartUploadRequest.class)))
+                .thenReturn(createMultipartUploadResult());
+
+        try (var outputStream = new S3OutputStream(BUCKET_NAME, FILE_KEY, 100, mockedAmazonS3)) {
+            outputStream.write(1);
+            outputStream.abort();
+            assertThatThrownBy(() -> outputStream.write(1)).isInstanceOf(IOException.class);
+        }
+
+        verify(mockedAmazonS3).abortMultipartUpload(abortMultipartUploadRequestCaptor.capture());
+        assertThat(abortMultipartUploadRequestCaptor.getValue().uploadId()).isEqualTo(UPLOAD_ID);
+        verify(mockedAmazonS3, never()).uploadPart(any(UploadPartRequest.class), any(RequestBody.class));
+        verify(mockedAmazonS3, never()).completeMultipartUpload(any(CompleteMultipartUploadRequest.class));
+    }
+
+    @Test
     void sendsAbortForAnyExceptionWhileWriting() {
         when(mockedAmazonS3.createMultipartUpload(any(CreateMultipartUploadRequest.class)))
                 .thenReturn(createMultipartUploadResult());

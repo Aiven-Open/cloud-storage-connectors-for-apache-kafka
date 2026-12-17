@@ -136,6 +136,21 @@ public class S3OutputStream extends OutputStream {
         super.close();
     }
 
+    /**
+     * Discards everything written so far: the multipart upload, if one was started, is aborted instead of completed, so
+     * no object is created. The stream is closed afterwards.
+     */
+    public void abort() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        if (Objects.nonNull(multipartUpload)) {
+            multipartUpload.abort();
+            multipartUpload = null; // NOPMD NullAssignment
+        }
+    }
+
     private void flushBuffer(final int offset, final int length, final int partSize) throws IOException {
         try {
             multipartUpload.uploadPart(new ByteArrayInputStream(byteBuffer.array(), offset, length), partSize);

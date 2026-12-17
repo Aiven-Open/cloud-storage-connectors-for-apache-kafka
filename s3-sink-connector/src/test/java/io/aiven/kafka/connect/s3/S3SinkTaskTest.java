@@ -108,11 +108,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.retries.LegacyRetryStrategy;
 import software.amazon.awssdk.retries.api.internal.backoff.ExponentialDelayWithJitter;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadResponse;
@@ -124,7 +126,7 @@ import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 
 @ExtendWith(MockitoExtension.class)
-@SuppressWarnings({ "PMD.ExcessiveImports", "PMD.TooManyStaticImports", "deprecation" })
+@SuppressWarnings({ "PMD.ExcessiveImports", "PMD.TooManyStaticImports", "PMD.CouplingBetweenObjects", "deprecation" })
 final class S3SinkTaskTest {
 
     private static final String TEST_BUCKET = "test-bucket";
@@ -944,6 +946,65 @@ final class S3SinkTaskTest {
 
         task.flush(null);
         verify(s3Client, times(1)).completeMultipartUpload(any(CompleteMultipartUploadRequest.class)); // written during
+    }
+
+    @Test
+    void failedWriteAbortsOpenFilesAndFailsFlush() {
+        properties.put(FileNameFragment.FILE_COMPRESSION_TYPE_CONFIG, "none");
+        final S3Client s3Client = Mockito.mock(S3Client.class); // NOPMD close resource after use this is a mock
+        final CreateMultipartUploadResponse upload = CreateMultipartUploadResponse.builder()
+                .key("abcd-efg")
+                .uploadId("12234")
+                .build();
+        when(s3Client.createMultipartUpload(any(CreateMultipartUploadRequest.class))).thenReturn(upload)
+                .thenThrow(SdkException.builder().message("upload failed").build())
+                .thenReturn(upload);
+        when(s3Client.uploadPart(any(UploadPartRequest.class), any(RequestBody.class)))
+                .thenReturn(UploadPartResponse.builder().eTag("etag").build());
+        final S3SinkTask task = new S3SinkTask(properties, s3Client, testClock);
+        task.initialize(mockedSinkTaskContext);
+
+        // topic0-0 is written during put(), so its upload is started but not completed
+        task.put(List.of(createRecord("topic0", 0, "key0", "value0", 0, 1000)));
+        testClock.advance(Duration.ofSeconds(11));
+        task.put(List.of(createRecord("topic0", 0, "key1", "value1", 1, 1001)));
+        // writing topic0-1 fails
+        task.put(List.of(createRecord("topic0", 1, "key2", "value2", 0, 1002)));
+        testClock.advance(Duration.ofSeconds(11));
+        assertThatThrownBy(() -> task.put(List.of(createRecord("topic0", 1, "key3", "value3", 1, 1003))))
+                .isInstanceOf(SdkException.class);
+
+        // the offsets must not be committed, and no file may be completed
+        assertThatThrownBy(() -> task.flush(null)).isInstanceOf(ConnectException.class);
+        verify(s3Client, never()).completeMultipartUpload(any(CompleteMultipartUploadRequest.class));
+        verify(s3Client, times(1)).abortMultipartUpload(any(AbortMultipartUploadRequest.class));
+
+        // once the records are delivered again, the next flush completes the file
+        task.put(List.of(createRecord("topic0", 0, "key0", "value0", 0, 1000)));
+        task.flush(null);
+        verify(s3Client, times(1)).completeMultipartUpload(any(CompleteMultipartUploadRequest.class));
+    }
+
+    @Test
+    void stopAbortsFilesThatWereNotFlushed() {
+        properties.put(FileNameFragment.FILE_COMPRESSION_TYPE_CONFIG, "none");
+        final S3Client s3Client = Mockito.mock(S3Client.class); // NOPMD close resource after use this is a mock
+        when(s3Client.createMultipartUpload(any(CreateMultipartUploadRequest.class)))
+                .thenReturn(CreateMultipartUploadResponse.builder().key("abcd-efg").uploadId("12234").build());
+        // only used if the file is wrongly uploaded instead of aborted
+        Mockito.lenient()
+                .when(s3Client.uploadPart(any(UploadPartRequest.class), any(RequestBody.class)))
+                .thenReturn(UploadPartResponse.builder().eTag("etag").build());
+        final S3SinkTask task = new S3SinkTask(properties, s3Client, testClock);
+        task.initialize(mockedSinkTaskContext);
+
+        task.put(List.of(createRecord("topic0", 0, "key0", "value0", 0, 1000)));
+        testClock.advance(Duration.ofSeconds(11));
+        task.put(List.of(createRecord("topic0", 0, "key1", "value1", 1, 1001)));
+        task.stop();
+
+        verify(s3Client, never()).completeMultipartUpload(any(CompleteMultipartUploadRequest.class));
+        verify(s3Client, times(1)).abortMultipartUpload(any(AbortMultipartUploadRequest.class));
     }
 
     @Test

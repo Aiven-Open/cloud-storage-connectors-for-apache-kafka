@@ -54,7 +54,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.services.s3.S3Client;
 
-@SuppressWarnings("PMD.ExcessiveImports")
+@SuppressWarnings({ "PMD.ExcessiveImports", "PMD.TooManyMethods" })
 public final class S3SinkTask extends SinkTask {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(S3SinkTask.class);
@@ -74,6 +74,9 @@ public final class S3SinkTask extends SinkTask {
     final Clock clock;
     private long lastWriteMs;
     private boolean isOneRecordPerFile;
+    // Set when a write failed since the last flush: the records of the discarded file must not have their offsets
+    // committed.
+    private boolean writeFailed;
 
     private long s3WriteBufferSizeBytesPerTask; // 60 MiB by default
     private long s3WriteIntervalMs; // 10 seconds
@@ -210,19 +213,87 @@ public final class S3SinkTask extends SinkTask {
             writeAndCloseSingleFile(filename, records);
             return;
         }
-        try {
-            final S3ObjectWriter s3ObjectWriter = s3ObjectWriters.computeIfAbsent(filename, k -> {
-                try {
+        final S3ObjectWriter s3ObjectWriter = s3ObjectWriters.computeIfAbsent(filename, k -> {
+            try {
 
-                    return new S3ObjectWriter(s3Client, config, getFileNameTemplate(k, records.get(0)));
-                } catch (final IOException e) {
-                    throw new ConnectException("Failed to initialize S3ObjectWriter", e);
-                }
-            });
+                return new S3ObjectWriter(s3Client, config, getFileNameTemplate(k, records.get(0)));
+            } catch (final IOException e) {
+                throw new ConnectException("Failed to initialize S3ObjectWriter", e);
+            }
+        });
+        try {
             s3ObjectWriter.writeRecords(records);
         } catch (final IOException e) {
+            discardFailedWriter(filename, s3ObjectWriter, e);
             throw new ConnectException("Failed to write records to S3 for " + filename, e);
+        } catch (final RuntimeException | Error e) { // NOPMD AvoidCatchingGenericException
+            discardFailedWriter(filename, s3ObjectWriter, e);
+            throw e;
         }
+    }
+
+    // A writer whose write failed may hold a partly written file, which must never be uploaded: its upload is
+    // aborted. It also held records from earlier writes whose offsets Connect will try to commit, so the next flush
+    // must fail.
+    private void discardFailedWriter(final String filename, final S3ObjectWriter writer, final Throwable cause) {
+        LOGGER.error("Write to s3://{}/{} failed, discarding the file", config.getAwsS3BucketName(), filename);
+        writeFailed = true;
+        s3ObjectWriters.remove(filename);
+        try {
+            writer.abort();
+        } catch (final RuntimeException e) { // NOPMD AvoidCatchingGenericException
+            cause.addSuppressed(e);
+        }
+    }
+
+    // Writes any records still in the buffer that didn't meet thresholds. A write failure that discarded a file is
+    // returned rather than thrown, so that flush can abort the other open files first.
+    private Throwable writeRemainingBufferedRecords() {
+        if (writeFailed || currentBufferedBytes == 0 && !isOneRecordPerFile) {
+            return null;
+        }
+        LOGGER.debug("Writing remaining {} buffered bytes during flush.", currentBufferedBytes);
+        try {
+            writeBufferedRecordsToS3();
+            return null;
+        } catch (final RuntimeException | Error e) { // NOPMD AvoidCatchingGenericException
+            if (!writeFailed) {
+                throw e;
+            }
+            return e;
+        }
+    }
+
+    // Records since the last commit were lost with the discarded file. Abort the other open files too and fail, so
+    // that Connect does not commit the offsets and delivers the records again from the last commit.
+    private void abortAfterFailedWrite(final Throwable writeFailure) {
+        abortAllWriters();
+        recordGrouper.clear();
+        bufferTracker.clearAll();
+        currentBufferedBytes = 0;
+        writeFailed = false;
+        topicPartitionManager.resumeAll();
+        if (writeFailure instanceof RuntimeException) {
+            throw (RuntimeException) writeFailure;
+        }
+        if (writeFailure instanceof Error) {
+            throw (Error) writeFailure;
+        }
+        throw new ConnectException(
+                "A write to S3 failed since the last commit; the open files were aborted so that the records are "
+                        + "delivered again");
+    }
+
+    private void abortAllWriters() {
+        for (final Map.Entry<String, S3ObjectWriter> entry : s3ObjectWriters.entrySet()) {
+            try {
+                entry.getValue().abort();
+            } catch (final RuntimeException e) { // NOPMD AvoidCatchingGenericException
+                LOGGER.warn("Error aborting upload of s3://{}/{}: {}", config.getAwsS3BucketName(), entry.getKey(),
+                        e.getMessage());
+            }
+        }
+        s3ObjectWriters.clear();
     }
 
     // Each file is complete after a single write, so the writer is closed immediately instead of being kept in
@@ -258,10 +329,9 @@ public final class S3SinkTask extends SinkTask {
 
         LOGGER.debug("Flush triggered. Writing any remaining buffered records and closing S3 files.");
 
-        // Write any records still in the buffer that didn't meet thresholds.
-        if (currentBufferedBytes > 0 || isOneRecordPerFile) {
-            LOGGER.debug("Writing remaining {} buffered bytes during flush.", currentBufferedBytes);
-            writeBufferedRecordsToS3();
+        final Throwable writeFailure = writeRemainingBufferedRecords();
+        if (writeFailed) {
+            abortAfterFailedWrite(writeFailure);
         }
 
         ConnectException firstException = null;
@@ -301,15 +371,11 @@ public final class S3SinkTask extends SinkTask {
     @Override
     @SuppressWarnings("PMD.CloseResource")
     public void stop() {
-        LOGGER.info("Stopping S3SinkTask. Attempting to close any remaining active S3ObjectWriters.");
-        for (final S3ObjectWriter s3ObjectWriter : s3ObjectWriters.values()) {
-            try {
-                s3ObjectWriter.close();
-            } catch (IOException e) {
-                LOGGER.warn("Error closing S3ObjectWriter during stop: {}", e.getMessage());
-            }
-        }
-        s3ObjectWriters.clear();
+        // A successful flush closes every writer, so a writer still open here holds records whose offsets were not
+        // committed: they will be delivered again, so the file is aborted rather than uploaded.
+        LOGGER.info("Stopping S3SinkTask. Aborting any remaining active S3ObjectWriters.");
+        abortAllWriters();
+        writeFailed = false;
         s3Client.close();
         recordGrouper.clear();
         bufferTracker.clearAll();
