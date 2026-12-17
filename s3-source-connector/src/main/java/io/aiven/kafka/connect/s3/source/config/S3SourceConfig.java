@@ -34,6 +34,7 @@ import io.aiven.kafka.connect.iam.AwsStsRole;
 import org.apache.commons.lang3.StringUtils;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
+import software.amazon.awssdk.metrics.MetricPublisher;
 import software.amazon.awssdk.regions.Region;
 
 final public class S3SourceConfig extends SourceCommonConfig {
@@ -135,6 +136,14 @@ final public class S3SourceConfig extends SourceCommonConfig {
 
     public AwsCredentialsProvider getAwsV2Provider() {
         return awsCredentialsProviderFactory.getAwsV2Provider(s3ConfigFragment);
+    }
+
+    public boolean isMetricPublishingEnabled() {
+        return s3ConfigFragment.isMetricPublishingEnabled();
+    }
+
+    public MetricPublisher getConfiguredMetricPublisher() {
+        return s3ConfigFragment.s3ObservabilityMetricPublisher();
     }
 
 }

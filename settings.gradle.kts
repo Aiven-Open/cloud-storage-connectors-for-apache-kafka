@@ -66,6 +66,8 @@ dependencyResolutionManagement {
       library("authentication", "software.amazon.awssdk:auth:$amazonAwsSdkV2Version")
       library("s3", "software.amazon.awssdk:s3:$amazonAwsSdkV2Version")
       library("sts", "software.amazon.awssdk:sts:$amazonAwsSdkV2Version")
+      library(
+          "metrics", "software.amazon.awssdk:cloudwatch-metric-publisher:$amazonAwsSdkV2Version")
     }
 
     create("azure") { library("storage-blob", "com.azure:azure-storage-blob:${azureVersion}") }

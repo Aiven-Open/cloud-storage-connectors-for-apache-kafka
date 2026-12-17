@@ -48,6 +48,7 @@ import io.aiven.kafka.connect.s3.S3OutputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
+import software.amazon.awssdk.metrics.MetricPublisher;
 
 @SuppressWarnings({ "PMD.TooManyMethods", "PMD.GodClass", "PMD.ExcessiveImports", "PMD.TooManyStaticImports" })
 final public class S3SinkConfig extends S3SinkBaseConfig {
@@ -197,6 +198,14 @@ final public class S3SinkConfig extends S3SinkBaseConfig {
     public Boolean usesFileNameTemplate() {
         return Objects.isNull(getString(S3ConfigFragment.AWS_S3_PREFIX_CONFIG))
                 && Objects.isNull(getString(S3ConfigFragment.AWS_S3_PREFIX));
+    }
+
+    public boolean isMetricPublishingEnabled() {
+        return s3ConfigFragment.isMetricPublishingEnabled();
+    }
+
+    public MetricPublisher getConfiguredMetricPublisher() {
+        return s3ConfigFragment.s3ObservabilityMetricPublisher();
     }
 
 }

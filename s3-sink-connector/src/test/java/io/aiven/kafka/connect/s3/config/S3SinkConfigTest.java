@@ -36,6 +36,7 @@ import io.aiven.kafka.connect.common.config.OutputFieldEncodingType;
 import io.aiven.kafka.connect.common.config.OutputFieldType;
 import io.aiven.kafka.connect.common.config.OutputFormatFragmentFixture.OutputFormatArgs;
 import io.aiven.kafka.connect.common.config.StableTimeFormatter;
+import io.aiven.kafka.connect.config.s3.LoggingMetricsPublisher;
 import io.aiven.kafka.connect.config.s3.S3ConfigFragment;
 
 import com.google.common.collect.Maps;
@@ -681,6 +682,47 @@ final class S3SinkConfigTest {
         assertThatThrownBy(() -> new S3SinkConfig(properties)).isInstanceOf(ConfigException.class)
                 .hasMessage(String.format("When file.name.template is %s, file.max.records must be either 1 or not set",
                         fileNameTemplate));
+    }
+
+    @Test
+    void metricPublisherNotEnabled() {
+        final Map<String, String> properties = Map.of(S3ConfigFragment.AWS_S3_METRIC_PUBLISHING_ENABLED, "false",
+                S3SinkConfig.FILE_MAX_RECORDS, "2", S3ConfigFragment.AWS_ACCESS_KEY_ID_CONFIG, "any_access_key_id",
+                S3ConfigFragment.AWS_SECRET_ACCESS_KEY_CONFIG, "any_secret_key",
+                S3ConfigFragment.AWS_S3_BUCKET_NAME_CONFIG, "any-bucket");
+
+        final var config = new S3SinkConfig(properties);
+        assertThat(config.isMetricPublishingEnabled()).isFalse();
+        // attempts to get metric publisher is not set or enabled but if called it will throw a configuration error
+        assertThatThrownBy(config::getConfiguredMetricPublisher).isInstanceOf(ConfigException.class)
+                .hasMessage(
+                        "aws.s3.metric.publishing.type not set must be one of [log, cloud_watch] to use a metric publisher");
+    }
+
+    @Test
+    void metricPublisherEnabledTypeNotSelectedThrowsError() {
+        final Map<String, String> properties = Map.of(S3ConfigFragment.AWS_S3_METRIC_PUBLISHING_ENABLED, "true",
+                S3SinkConfig.FILE_MAX_RECORDS, "2", S3ConfigFragment.AWS_ACCESS_KEY_ID_CONFIG, "any_access_key_id",
+                S3ConfigFragment.AWS_SECRET_ACCESS_KEY_CONFIG, "any_secret_key",
+                S3ConfigFragment.AWS_S3_BUCKET_NAME_CONFIG, "any-bucket");
+
+        // attempts to get metric publisher is not set or enabled but if called it will throw a configuration error
+        assertThatThrownBy(() -> new S3SinkConfig(properties)).isInstanceOf(ConfigException.class)
+                .hasMessage(
+                        "Metric publishing is enabled but the S3 Observability output type has not been selected, to enable metric publishing set aws.s3.metric.publishing.type to one of [log, cloud_watch]");
+    }
+
+    @Test
+    void metricPublisherEnabledLogTypeReturned() {
+        final Map<String, String> properties = Map.of(S3ConfigFragment.AWS_S3_METRIC_PUBLISHING_ENABLED, "true",
+                S3ConfigFragment.AWS_S3_METRIC_PUBLISHING_TYPE, "log", S3SinkConfig.FILE_MAX_RECORDS, "2",
+                S3ConfigFragment.AWS_ACCESS_KEY_ID_CONFIG, "any_access_key_id",
+                S3ConfigFragment.AWS_SECRET_ACCESS_KEY_CONFIG, "any_secret_key",
+                S3ConfigFragment.AWS_S3_BUCKET_NAME_CONFIG, "any-bucket");
+
+        final var config = new S3SinkConfig(properties);
+        assertThat(config.isMetricPublishingEnabled()).isTrue();
+        assertThat(config.getConfiguredMetricPublisher()).isInstanceOf(LoggingMetricsPublisher.class);
     }
 
 }

@@ -246,7 +246,15 @@ List of new configuration parameters:
 - `transformer.max.buffer.size` - [Optional] When using the ByteArrayTransformer you can alter the buffer size from 1 up to 2147483647 default is 4096
 - `input.format` - Specify the format of the files being read from S3 supported values are avro, parquet, jsonl, and bytes, bytes is also the default
 - `schema.registry.url` [Optional] The url of the schema registry you want to use
-- ``
+- `aws.s3.metric.publishing.enabled` - Enables AWS SDK observability metrics. Metric publishing uses additional
+  resources, which may affect performance and cost. If `cloud_watch` is selected as the publisher type, it also
+  makes extra AWS API calls, which increases costs. Default: `false`.
+- `aws.s3.metric.publishing.type` - The metric publisher to use. Only used when
+  `aws.s3.metric.publishing.enabled` is `true`. Valid values:
+  - `log` - writes metrics to the application log.
+  - `cloud_watch` - sends metrics to AWS CloudWatch using the supplied AWS credentials. Additional IAM
+    permissions may be required.
+
 
 ## Configuration
 
