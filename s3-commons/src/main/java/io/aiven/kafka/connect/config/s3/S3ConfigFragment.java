@@ -28,6 +28,7 @@ import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigException;
 
+import io.aiven.commons.kafka.config.validator.EnumValidator;
 import io.aiven.kafka.connect.common.config.AbstractFragmentSetter;
 import io.aiven.kafka.connect.common.config.CompressionType;
 import io.aiven.kafka.connect.common.config.ConfigFragment;
@@ -45,6 +46,8 @@ import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
+import software.amazon.awssdk.metrics.MetricPublisher;
+import software.amazon.awssdk.metrics.publishers.cloudwatch.CloudWatchMetricPublisher;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.internal.BucketUtils;
 
@@ -124,6 +127,9 @@ public final class S3ConfigFragment extends ConfigFragment {
     public static final String AWS_S3_RETRY_BACKOFF_DELAY_MS_CONFIG = "aws.s3.backoff.delay.ms";
     public static final String AWS_S3_RETRY_BACKOFF_MAX_DELAY_MS_CONFIG = "aws.s3.backoff.max.delay.ms";
     public static final String AWS_S3_RETRY_BACKOFF_MAX_RETRIES_CONFIG = "aws.s3.backoff.max.retries";
+
+    public static final String AWS_S3_METRIC_PUBLISHING_TYPE = "aws.s3.metric.publishing.type";
+    public static final String AWS_S3_METRIC_PUBLISHING_ENABLED = "aws.s3.metric.publishing.enabled";
 
     public static final String FETCH_PAGE_SIZE = "aws.s3.fetch.page.size";
     /** @deprecated use SourceConfigFragment.RING_BUFFER_SIZE */
@@ -242,6 +248,16 @@ public final class S3ConfigFragment extends ConfigFragment {
         configDef.define(FETCH_PAGE_SIZE, ConfigDef.Type.INT, 10, ConfigDef.Range.atLeast(1),
                 ConfigDef.Importance.MEDIUM, "AWS S3 Fetch page size", GROUP_AWS, ++awsGroupCounter,
                 ConfigDef.Width.NONE, FETCH_PAGE_SIZE);
+
+        configDef.define(AWS_S3_METRIC_PUBLISHING_ENABLED, ConfigDef.Type.BOOLEAN, false, null,
+                ConfigDef.Importance.MEDIUM,
+                "Boolean True/False. Enable aws metric publishing, this monitors the aws sdk and publishes metrics on the performance of the api calls placed.",
+                GROUP_AWS, ++awsGroupCounter, ConfigDef.Width.SHORT, AWS_S3_METRIC_PUBLISHING_ENABLED);
+        configDef.define(AWS_S3_METRIC_PUBLISHING_TYPE, ConfigDef.Type.STRING, null, null, ConfigDef.Importance.MEDIUM,
+                String.format(
+                        "Required when metric publishing is enabled, it must be set there is no default. Choose between output types %s",
+                        S3ObservabilityOutputType.names()),
+                GROUP_AWS, ++awsGroupCounter, ConfigDef.Width.SHORT, AWS_S3_METRIC_PUBLISHING_TYPE);
 
         configDef.define(AWS_S3_FETCH_BUFFER_SIZE, ConfigDef.Type.INT, 1000, new ConfigDef.Validator() {
             ConfigDef.Range range = ConfigDef.Range.atLeast(1);
@@ -407,6 +423,7 @@ public final class S3ConfigFragment extends ConfigFragment {
     public void validate() {
         validateCredentials();
         validateBucket();
+        validateMetricPublisher();
     }
 
     public void validateCredentials() {
@@ -435,6 +452,19 @@ public final class S3ConfigFragment extends ConfigFragment {
         if (Objects.isNull(cfg.getString(AWS_S3_BUCKET_NAME_CONFIG)) && Objects.isNull(cfg.getString(AWS_S3_BUCKET))) {
             throw new ConfigException(String.format("Neither %s nor %s properties have been set",
                     AWS_S3_BUCKET_NAME_CONFIG, AWS_S3_BUCKET));
+        }
+    }
+
+    public void validateMetricPublisher() {
+        if (cfg.getBoolean(AWS_S3_METRIC_PUBLISHING_ENABLED)
+                && Objects.isNull(cfg.getString(AWS_S3_METRIC_PUBLISHING_TYPE))) {
+            throw new ConfigException(String.format(
+                    "Metric publishing is enabled but the S3 Observability output type has not been selected, to enable metric publishing set %s to one of %s",
+                    AWS_S3_METRIC_PUBLISHING_TYPE, S3ObservabilityOutputType.names()));
+        } else if (cfg.getBoolean(AWS_S3_METRIC_PUBLISHING_ENABLED)) {
+            EnumValidator.caseInsensitive(S3ObservabilityOutputType.class)
+                    .ensureValid(AWS_S3_METRIC_PUBLISHING_TYPE, cfg.getString(AWS_S3_METRIC_PUBLISHING_TYPE));
+
         }
     }
 
@@ -580,6 +610,28 @@ public final class S3ConfigFragment extends ConfigFragment {
         return cfg.getInt(FETCH_PAGE_SIZE);
     }
 
+    public boolean isMetricPublishingEnabled() {
+        return cfg.getBoolean(AWS_S3_METRIC_PUBLISHING_ENABLED);
+    }
+
+    public MetricPublisher s3ObservabilityMetricPublisher() {
+        if (cfg.getString(AWS_S3_METRIC_PUBLISHING_TYPE) == null) {
+            throw new ConfigException(String.format("%s not set must be one of %s to use a metric publisher",
+                    AWS_S3_METRIC_PUBLISHING_TYPE, S3ObservabilityOutputType.names()));
+        }
+        final S3ObservabilityOutputType selectedPublisher = S3ObservabilityOutputType
+                .forName(cfg.getString(AWS_S3_METRIC_PUBLISHING_TYPE));
+        switch (selectedPublisher) {
+            case CLOUD_WATCH :
+                return CloudWatchMetricPublisher.create();
+            case LOG :
+                return new LoggingMetricsPublisher();
+            default :
+                throw new ConfigException("Unable to determine the correct Metric Publisher");
+        }
+
+    }
+
     /**
      * Handle moving deprecated values.
      *
@@ -615,6 +667,13 @@ public final class S3ConfigFragment extends ConfigFragment {
 
         public Setter accessKeySecret(final String accessKeySecret) {
             return setValue(AWS_SECRET_ACCESS_KEY_CONFIG, accessKeySecret);
+        }
+
+        public Setter enableMetricPublishing(final boolean enabled) {
+            return setValue(AWS_S3_METRIC_PUBLISHING_ENABLED, enabled);
+        }
+        public Setter metricPublishingType(final String type) {
+            return setValue(AWS_S3_METRIC_PUBLISHING_TYPE, type);
         }
 
         public Setter bucketName(final String bucketName) {

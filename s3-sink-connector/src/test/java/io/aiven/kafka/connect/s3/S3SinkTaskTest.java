@@ -335,7 +335,8 @@ final class S3SinkTaskTest {
 
         try (S3Client s3Client = FieldSupport.EXTRACTION.fieldValue("s3Client", S3Client.class, task)) {
             final var s3RetryPolicy = s3Client.serviceClientConfiguration().overrideConfiguration();
-            final var retryStrategy = (LegacyRetryStrategy) s3RetryPolicy.retryStrategy().orElse(null);
+            final var retryStrategy = (LegacyRetryStrategy) s3RetryPolicy.retryStrategy().orElse(null); // NOPMD close()
+                                                                                                        // resource
 
             assertThat(retryStrategy).isNotNull();
             // TODO Backoff strategy has changed between 1.x and 2.x should we reconsider?
@@ -367,7 +368,8 @@ final class S3SinkTaskTest {
 
         try (S3Client s3Client = FieldSupport.EXTRACTION.fieldValue("s3Client", S3Client.class, task)) {
             final var s3RetryPolicy = s3Client.serviceClientConfiguration().overrideConfiguration();
-            final var retryStrategy = (LegacyRetryStrategy) s3RetryPolicy.retryStrategy().orElse(null);
+            final var retryStrategy = (LegacyRetryStrategy) s3RetryPolicy.retryStrategy().orElse(null);// NOPMD close()
+                                                                                                       // resource
             assertThat(retryStrategy).isNotNull();
             final var exponentialDelayWithJitter = FieldSupport.EXTRACTION.fieldValue("backoffStrategy",
                     ExponentialDelayWithJitter.class, retryStrategy);

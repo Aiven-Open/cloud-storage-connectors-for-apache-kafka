@@ -505,6 +505,14 @@ List of new configuration parameters:
 - `format.output.fields.value.encoding` - Controls encoding of `value` field. Possible values are: `base64` and `none`. Defaults: `base64`
 - `timestamp.timezone` - The time zone in which timestamps are represented. Accepts short and long standard names like: `UTC`, `PST`, `ECT`, `Europe/Berlin`, `Europe/Helsinki`, or `America/New_York`. For more information please refer to https://docs.oracle.com/javase/tutorial/datetime/iso/timezones.html. The default is `UTC`.
 - `timestamp.source` -  The source of timestamps. Supports only `wallclock` which is the default value.
+- `aws.s3.metric.publishing.enabled` - Enables AWS SDK observability metrics. Metric publishing uses additional
+  resources, which may affect performance and cost. If `cloud_watch` is selected as the publisher type, it also
+  makes extra AWS API calls, which increases costs. Default: `false`.
+- `aws.s3.metric.publishing.type` - The metric publisher to use. Only used when
+  `aws.s3.metric.publishing.enabled` is `true`. Valid values:
+  - `log` - writes metrics to the application log.
+  - `cloud_watch` - sends metrics to AWS CloudWatch using the supplied AWS credentials. Additional IAM
+    permissions may be required.
 
 The `file.compression.type` defaults to `gzip`, when being used with the s3-source connector, ensure that the source connector is set to the same compression type as by default. The source connector defaults to `none`.
 

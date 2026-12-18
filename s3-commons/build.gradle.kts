@@ -23,6 +23,9 @@ dependencies {
   implementation(amazonawssdk.authentication)
   implementation(amazonawssdk.sts)
   implementation(amazonawssdk.s3)
+  implementation(amazonawssdk.metrics)
+
+  implementation(aiven.kafka.config)
 
   implementation(project(":commons"))
 

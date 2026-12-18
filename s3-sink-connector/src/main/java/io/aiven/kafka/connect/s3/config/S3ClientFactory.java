@@ -34,12 +34,15 @@ public class S3ClientFactory {
                 Duration.ofMillis(Math.toIntExact(config.getS3RetryBackoffDelayMs())),
                 Duration.ofMillis(Math.toIntExact(config.getS3RetryBackoffMaxDelayMs())));
 
-        final ClientOverrideConfiguration clientOverrideConfiguration = ClientOverrideConfiguration.builder()
-                .retryStrategy(RetryMode.STANDARD)
-                .build();
+        final ClientOverrideConfiguration.Builder clientOverrideConfiguration = ClientOverrideConfiguration.builder()
+                .retryStrategy(RetryMode.STANDARD);
+        if (config.isMetricPublishingEnabled()) {
+            clientOverrideConfiguration.addMetricPublisher(config.getConfiguredMetricPublisher());
+        }
+
         if (Objects.isNull(config.getAwsS3EndPoint())) {
             return S3Client.builder()
-                    .overrideConfiguration(clientOverrideConfiguration)
+                    .overrideConfiguration(clientOverrideConfiguration.build())
                     .overrideConfiguration(o -> o.retryStrategy(
                             r -> r.backoffStrategy(backoffStrategy).maxAttempts(config.getS3RetryBackoffMaxRetries())))
                     .region(config.getAwsS3Region())
@@ -48,7 +51,7 @@ public class S3ClientFactory {
         } else {
             // TODO This is definitely used for testing but not sure if customers use it. customers use it!
             return S3Client.builder()
-                    .overrideConfiguration(clientOverrideConfiguration)
+                    .overrideConfiguration(clientOverrideConfiguration.build())
                     .region(config.getAwsS3Region())
                     .credentialsProvider(config.getAwsV2Provider())
                     .endpointOverride(URI.create(config.getAwsS3EndPoint()))
