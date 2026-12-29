@@ -85,7 +85,8 @@ import io.aiven.kafka.connect.common.config.CompressionType;
 import io.aiven.kafka.connect.common.config.FileNameFragment;
 import io.aiven.kafka.connect.common.config.OutputFormatFragmentFixture.OutputFormatArgs;
 import io.aiven.kafka.connect.common.format.ParquetTestDataFixture;
-import io.aiven.kafka.connect.s3.config.S3ClientFactory;
+import io.aiven.kafka.connect.config.s3.S3ClientFactory;
+import io.aiven.kafka.connect.config.s3.S3ConfigFragment;
 import io.aiven.kafka.connect.s3.config.S3SinkConfig;
 import io.aiven.kafka.connect.s3.testutils.BucketAccessor;
 
@@ -718,11 +719,11 @@ final class S3SinkTaskTest {
         try (S3Client s3ClientMock = Mockito.mock(S3Client.class)) {
 
             task.s3ClientFactory = mockedFactory;
-            when(mockedFactory.createAmazonS3Client(any(S3SinkConfig.class))).thenReturn(s3ClientMock);
+            when(mockedFactory.createAmazonS3Client(any(S3ConfigFragment.class))).thenReturn(s3ClientMock);
 
             task.start(properties);
 
-            verify(mockedFactory, times(1)).createAmazonS3Client(any(S3SinkConfig.class));
+            verify(mockedFactory, times(1)).createAmazonS3Client(any(S3ConfigFragment.class));
         }
     }
 
@@ -734,7 +735,7 @@ final class S3SinkTaskTest {
         try (S3Client s3ClientMock = Mockito.mock(S3Client.class)) {
 
             task.s3ClientFactory = mockedFactory;
-            when(mockedFactory.createAmazonS3Client(any(S3SinkConfig.class))).thenReturn(s3ClientMock);
+            when(mockedFactory.createAmazonS3Client(any(S3ConfigFragment.class))).thenReturn(s3ClientMock);
 
             task.start(properties);
             task.stop();

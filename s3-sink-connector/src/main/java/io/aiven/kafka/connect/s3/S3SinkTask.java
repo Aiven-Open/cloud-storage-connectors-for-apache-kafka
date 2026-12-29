@@ -46,7 +46,8 @@ import io.aiven.kafka.connect.common.grouper.TopicPartitionKeyRecordGrouper;
 import io.aiven.kafka.connect.common.grouper.TopicPartitionRecordGrouper;
 import io.aiven.kafka.connect.common.templating.Template;
 import io.aiven.kafka.connect.common.templating.VariableTemplatePart;
-import io.aiven.kafka.connect.s3.config.S3ClientFactory;
+import io.aiven.kafka.connect.config.s3.S3ClientFactory;
+import io.aiven.kafka.connect.config.s3.S3ConfigFragment;
 import io.aiven.kafka.connect.s3.config.S3SinkConfig;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -104,7 +105,7 @@ public final class S3SinkTask extends SinkTask {
         s3WriteIntervalMs = config.getMaxLingerMs();
         this.topicPartitionManager = new TopicPartitionManager();
         this.recordGrouper = RecordGrouperFactory.newRecordGrouper(config);
-        s3Client = s3ClientFactory.createAmazonS3Client(config);
+        s3Client = s3ClientFactory.createAmazonS3Client(new S3ConfigFragment(config));
         s3ObjectWriters = new HashMap<>();
         isOneRecordPerFile = isOfTypeKeyRecordGrouper(config.getFilenameTemplate());
         try {

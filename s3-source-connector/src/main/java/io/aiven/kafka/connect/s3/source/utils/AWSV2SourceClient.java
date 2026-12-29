@@ -22,7 +22,8 @@ import java.util.Objects;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
-import io.aiven.kafka.connect.s3.source.config.S3ClientFactory;
+import io.aiven.kafka.connect.config.s3.S3ClientFactory;
+import io.aiven.kafka.connect.config.s3.S3ConfigFragment;
 import io.aiven.kafka.connect.s3.source.config.S3SourceConfig;
 
 import org.apache.commons.io.function.IOSupplier;
@@ -51,7 +52,7 @@ public class AWSV2SourceClient {
      *            configuration for Source connector
      */
     public AWSV2SourceClient(final S3SourceConfig s3SourceConfig) {
-        this(new S3ClientFactory().createAmazonS3Client(s3SourceConfig), s3SourceConfig);
+        this(new S3ClientFactory().createAmazonS3Client(new S3ConfigFragment(s3SourceConfig)), s3SourceConfig);
     }
 
     /**
