@@ -75,8 +75,6 @@ public class FileNameFragmentTest {// NOPMD
                 .collect(Collectors.toList());
         names.remove(FileNameFragment.GROUP_FILE);
         names.remove(FileNameFragment.DEFAULT_FILENAME_TEMPLATE);
-        // TODO remove this when we understand what it is for.
-        names.remove(FileNameFragment.FILE_PATH_PREFIX_TEMPLATE_CONFIG);
         configDefSource().map(a -> (String) a.get()[0]).forEach(names::remove);
         assertThat(names.isEmpty())
                 .as(() -> "Tests do not process the following arguments: " + String.join(", ", names))
@@ -87,6 +85,9 @@ public class FileNameFragmentTest {// NOPMD
         final List<Arguments> args = new ArrayList<>();
 
         args.add(Arguments.of(FileNameFragment.FILE_NAME_TEMPLATE_CONFIG, ConfigDef.Type.STRING, null, false,
+                ConfigDef.Importance.MEDIUM, false));
+
+        args.add(Arguments.of(FileNameFragment.FILE_PATH_PREFIX_TEMPLATE_CONFIG, ConfigDef.Type.STRING, null, false,
                 ConfigDef.Importance.MEDIUM, false));
 
         args.add(Arguments.of(FileNameFragment.FILE_COMPRESSION_TYPE_CONFIG, ConfigDef.Type.STRING, null, true,
@@ -218,5 +219,19 @@ public class FileNameFragmentTest {// NOPMD
 
         props.put(FileNameFragment.FILE_MAX_RECORDS, "-1");
         assertThatThrownBy(() -> new AbstractConfig(configDef, props)).isInstanceOf(ConfigException.class);
+    }
+
+    @Test
+    void testGetPrefixTemplate() {
+        final ConfigDef configDef = FileNameFragment.update(new ConfigDef());
+        final Map<String, String> props = new HashMap<>();
+        AbstractConfig cfg = new AbstractConfig(configDef, props);
+        FileNameFragment underTest = new FileNameFragment(cfg);
+        assertThat(underTest.getPrefixTemplate()).isNull();
+
+        props.put(FileNameFragment.FILE_PATH_PREFIX_TEMPLATE_CONFIG, "prefix/{{topic}}/");
+        cfg = new AbstractConfig(configDef, props);
+        underTest = new FileNameFragment(cfg);
+        assertThat(underTest.getPrefixTemplate()).isEqualTo("prefix/{{topic}}/");
     }
 }
