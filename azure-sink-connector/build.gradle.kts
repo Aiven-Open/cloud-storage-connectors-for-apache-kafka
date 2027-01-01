@@ -72,7 +72,7 @@ idea {
 dependencies {
   compileOnly(apache.kafka.connect.api)
   compileOnly(project(":site"))
-  compileOnly("org.apache.velocity:velocity-engine-core:2.4.1")
+  compileOnly("org.apache.velocity:velocity-engine-core:2.5")
   compileOnly("org.apache.velocity.tools:velocity-tools-generic:3.1")
 
   implementation(project(":commons"))
